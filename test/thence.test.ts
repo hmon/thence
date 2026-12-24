@@ -410,16 +410,21 @@ const command = async (args: string[], files: Record<string, string>, env: Recor
 }
 
 test('checks types, services and the default export', async () => {
-  const digest = (end: string) => `import { Console, Effect, FileSystem } from 'effect'
-import { Digest } from 'effect/crypto'
+  const store = (end: string) => `import { Console, Effect, FileSystem } from 'effect'
+import { KeyValueStore } from 'effect/persistence'
 function* main() {
   yield* FileSystem.FileSystem
-  yield* Console.log(yield* (yield* Digest.Digest).digestHex(Digest.md5, new Uint8Array()), import.meta.dir)
+  yield* Console.log(yield* (yield* KeyValueStore.KeyValueStore).size, import.meta.dir)
 }
 export default ${end}`
+  const options = (text: string, args: string) => `export const options = ${text}\nexport default function* (${args}) {}`
   const cases: [string, number, string][] = [
-    [digest('Effect.provide(main(), Digest.layerWebCrypto)'), 0, 'main.ts is right'],
-    [digest('main'), 1, 'main.ts(7,1): error: this program needs services that nobody provides: Digest'],
+    [store('Effect.provide(main(), KeyValueStore.layerMemory)'), 0, 'main.ts is right'],
+    [store('main'), 1, 'main.ts(7,1): error: this program needs services that nobody provides: KeyValueStore'],
+    [options(`{ n: Flag.Int('n') }`, '{ n }: Options<typeof options>'), 0, 'is right'],
+    [options(`{ n: Flag.Int('n') }`, '{ n }: { n: string }'), 1, 'main.ts(2,1): error: the default export takes something that this program does not give it'],
+    [options('{ n: 5 }', ''), 1, 'the exported options must be an object of Argument and Flag values'],
+    ['export default function* (name: string) { yield* Console.log(name) }', 1, 'takes something that this program does not give it'],
     ['export default 5', 1, 'the default export must be a function* or an Effect'],
     ['export const a = 1', 1, 'the default export must be a function* or an Effect'],
     [`import { Effect } from 'effect'\nexport default function* () { const n: string = yield* Effect.succeed(1) }`, 1, "main.ts(2,37): error TS2322: Type 'number' is not assignable to type 'string'."],
@@ -504,4 +509,77 @@ export default function* () {
 test('checks the examples', async () => {
   for (const file of ['examples/hello.ts', 'examples/size.ts', 'examples/server.ts', 'examples/dupes.ts'])
     expect((await command(['check', 'main.ts'], { 'main.ts': await Bun.file(join(import.meta.dir, '..', file)).text() })).out).toBe('main.ts is right\n')
+})
+
+test('calls the methods of a service without asking for it first, and lets a program replace the service', async () => {
+  const program = `function* sizes() {
+  yield* FileSystem.writeFileString('a.txt', 'hello')
+  const chunks: Uint8Array[] = yield* Stream.runCollect(FileSystem.stream('a.txt'))
+  yield* Stream.run(Stream.make('out\\n'), Stdio.stdout())
+  return [yield* FileSystem.readFileString('a.txt'), chunks.length, yield* Path.join('a', 'b'), yield* Path.sep, (yield* Stdio.args).length] as const
+}
+function* read(): Effect.fn.Return<string, PlatformError.PlatformError, FileSystem.FileSystem> { return yield* FileSystem.readFileString('b.txt') }
+export default function* () {
+  yield* Console.log(...(yield* sizes()))
+  yield* Console.log(yield* read().pipe(Effect.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed('replaced') }))))
+}`
+  const { cwd, out, err, code } = await run(program, { args: ['x'] })
+  expect({ out, err, code }).toEqual({ out: 'out\nhello 1 a/b / 1\nreplaced\n', err: '', code: 0 })
+  expect((await command(['check', 'main.ts'], { 'main.ts': program })).out).toBe('main.ts is right\n')
+  expect(await readFile(join(cwd, 'a.txt'), 'utf8')).toBe('hello')
+})
+
+test('provides hashing and an HTTP client, unless the program does', async () => {
+  const server = Bun.serve({ port: 0, fetch: () => new Response('from the server') })
+  try {
+    const program = `const fake = Layer.succeed(Digest.Digest, { digest: () => Effect.die('no'), digestHex: () => Effect.succeed('fake') })
+function* hash() { return (yield* (yield* Digest.Digest).digestHex(Digest.sha256, new TextEncoder().encode('abc'))).slice(0, 8) }
+export default function* () {
+  const response = yield* HttpClient.get('${server.url}')
+  yield* Console.log(yield* response.text, yield* hash(), yield* Effect.provide(hash(), fake))
+}`
+    expect(await run(program)).toMatchObject({ out: 'from the server ba7816bf fake\n', err: '', code: 0 })
+    expect((await command(['check', 'main.ts'], { 'main.ts': program })).out).toBe('main.ts is right\n')
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('reads the options that a program exports', async () => {
+  const program = `export const description = 'Greets'
+export const version = '1.2.3'
+export const options = { name: Argument.String('name'), times: Flag.Int('times').pipe(Flag.withDefault(1)) }
+export default function* ({ name, times }: Options<typeof options>) { yield* Console.log(('hi ' + name + ' ').repeat(times).trim()) }`
+  const first = await run(program, { args: ['you', '--times', '2'] })
+  expect(first).toMatchObject({ out: 'hi you hi you\n', err: '', code: 0 })
+  const again = (...args: string[]) => run(program, { args, folder: first.cwd })
+  const help = await again('--help')
+  expect(help.code).toBe(0)
+  for (const text of ['Greets', 'main [flags] <name>', '--times']) expect(help.out).toContain(text)
+  expect((await again('--version')).out).toContain('1.2.3')
+  const wrong = await again('you', '--times', 'x')
+  expect(wrong.code).toBe(1)
+  expect(wrong.out + wrong.err).toContain('--times')
+  const outside = await run(`const options = { name: Argument.String('name') }\nexport { options }\nexport default ({ name }: any) => Console.log(name)`, { args: ['me'] })
+  expect(outside).toMatchObject({ out: 'me\n', code: 0 })
+})
+
+test('finds effects that never run', async () => {
+  const program = `import { save } from './save.ts'
+let last: Effect.Effect<void> = Effect.void
+export default function* () {
+  save(1)
+  yield* save(2)
+  void save(3)
+  last = save(4)
+  if (Math.random() > 2) Effect.log('no')
+  ;[1].forEach((n) => { save(n) })
+  Math.random() > 2 && save(5)
+  new Map([[1, save(6)]]).get(1)
+  new Set([1]).add(2)
+  yield* last
+}`
+  const { out, code } = await command(['check', 'main.ts'], { 'main.ts': program, 'save.ts': `export function* save(n: number) { yield* Effect.void; Console.log(n) }` })
+  expect(code).toBe(1)
+  expect([...out.matchAll(/(\w+\.ts)\((\d+),\d+\): error: this effect never runs/g)].map(([, file, line]) => `${file}:${line}`).sort()).toEqual(['main.ts:10', 'main.ts:11', 'main.ts:4', 'main.ts:8', 'main.ts:9', 'save.ts:1'])
 })

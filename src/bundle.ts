@@ -8,7 +8,7 @@ import library from './library.gen.bin' with { type: 'file' }
 import { type Rewritten, rewrite } from './rewrite.ts'
 import { type Entry, find, hash } from './saved.ts'
 
-type Library = { files: Record<string, string>; modules: Record<string, string>; needsServices: string[]; effect: string; globals: Record<string, [module: string, name?: string]> }
+type Library = { files: Record<string, string>; modules: Record<string, string>; layers: Record<string, string[]>; effect: string; globals: Record<string, [module: string, name?: string]> }
 
 /** A problem in the program, to print without a stack. */
 export class Problem extends Error {}
@@ -58,7 +58,7 @@ export const bundle = async (main: string, cache: string, build: string): Promis
     await removeOld(cache, build)
     await unpack(root)
   }
-  const { modules, needsServices, effect, globals }: Omit<Library, 'files'> = await Bun.file(join(root, 'library.json')).json()
+  const { modules, layers, effect, globals }: Omit<Library, 'files'> = await Bun.file(join(root, 'library.json')).json()
   const libraryPath = (specifier: string) => (Object.hasOwn(modules, specifier) ? join(root, modules[specifier]!) : undefined)
 
   const originals = new Map<string, { text: string; column: Rewritten['column'] }>()
@@ -68,6 +68,7 @@ export const bundle = async (main: string, cache: string, build: string): Promis
   const used = new Set<string>()
   const sources: Entry['sources'] = {}
   let needsModule = false
+  let hasOptions = false
   const found = new Set([main])
   for (const file of found) {
     const bytes = await Bun.file(file).bytes()
@@ -89,6 +90,7 @@ export const bundle = async (main: string, cache: string, build: string): Promis
       for (const path of matches) found.add(path)
     }
     needsModule ||= rewritten.needsModule
+    if (file === main && rewritten.exports.includes('options')) hasOptions = true
     for (const module of rewritten.globals) used.add(module)
     // Unlike the syntax tree, this leaves out imports that only types use.
     for (const { path } of new Bun.Transpiler({ loader }).scanImports(text)) {
@@ -99,7 +101,7 @@ export const bundle = async (main: string, cache: string, build: string): Promis
           throw new Problem(`cannot find ${path}, imported by ${file}`)
         }
       } else if (path === 'effect') {
-        for (const name of rewritten.names?.map((name) => `effect/${name}`) ?? needsServices) used.add(name)
+        for (const name of rewritten.names?.map((name) => `effect/${name}`) ?? Object.values(layers).flat()) used.add(name)
       } else if (libraryPath(path) && !path.startsWith('thence:')) used.add(path)
       else if (isBuiltin(path) || path === 'bun' || path.startsWith('bun:'))
         throw new Problem(`cannot import ${path} in ${file}: a program reaches the host through Effect's services`)
@@ -115,12 +117,14 @@ export const bundle = async (main: string, cache: string, build: string): Promis
     }
   }
 
-  const services = needsServices.some((name) => used.has(name))
+  if (hasOptions) used.add('effect/cli/Command')
+  const provided = Object.keys(layers).filter((layer) => layers[layer]!.some((name) => used.has(name)))
   const start = join(root, `start-${hash(main)}.ts`)
   files[start] = `import * as program from ${JSON.stringify(main)}
 import { run } from ${JSON.stringify(libraryPath('thence:run'))}
-${services ? `import { layer } from ${JSON.stringify(libraryPath('thence:services'))}` : 'const layer = undefined'}
-run(program.default, ${JSON.stringify(main)}, layer)`
+${provided.map((layer, i) => `import { layer as layer${i} } from ${JSON.stringify(libraryPath(layer))}`).join('\n')}
+${hasOptions ? `import * as cli from ${JSON.stringify(libraryPath('effect/cli/Command'))}` : ''}
+run(program, ${JSON.stringify(main)}, [${provided.map((_, i) => `layer${i}`)}]${hasOptions ? ', cli' : ''})`
 
   const folder = join(cache, `${build}-${hash(main)}`)
   const name = hash(JSON.stringify(sources))

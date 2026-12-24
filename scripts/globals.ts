@@ -3,6 +3,7 @@ import { Glob } from 'bun'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import ts from 'typescript'
+import { direct } from './services.ts'
 
 /** A global name, the module it stands for, and the export to take when it is not the whole module. */
 export type Globals = Record<string, [module: string, name?: string]>
@@ -24,7 +25,7 @@ export const globalsOf = (dist: string): Globals => {
   for (const index of indexes.sort((a, b) => Number(b === 'index.js') - Number(a === 'index.js') || a.localeCompare(b))) {
     const group = index === 'index.js' ? '' : dirname(index)
     for (const [, name, path] of readFileSync(join(dist, index), 'utf8').matchAll(/^export \* as (\w+) from "\.\/(.*)\.js"/gm)) {
-      const module = `effect/${join(group, path!)}`.replace(/\/index$/, '')
+      const module = !group && direct.includes(name!) ? `thence:${name}` : `effect/${join(group, path!)}`.replace(/\/index$/, '')
       const isTaken = globals[name!] !== undefined || (winners[name!] !== undefined && winners[name!] !== group)
       // JavaScript keeps its own names, so Effect's `Array` is `EffectArray`.
       add(host.has(name!) ? `Effect${name}` : isTaken ? `${capital(group)}${name}` : name!, module)
@@ -53,9 +54,10 @@ export const globalTypes = (globals: Globals, typescript: string): string => {
     if (exported) return `  const ${name}: typeof import('${module}').${exported}`
     // TypeScript has types called `Record` and `Iterable`, which have to stay.
     if (types.has(name)) return `  const ${name}: typeof import('${module}')`
-    imports.push(`import * as ${name}$ from '${module}'`)
+    imports.push(`import * as ${name}$ from '${module.replace(/^thence:(.*)/, './$1.d.ts')}'`)
     return `  export import ${name} = ${name}$`
   })
+  lines.push("  type Options<O extends import('effect/cli').Command.Command.Config> = import('thence').Options<O>")
   return `${imports.join('\n')}\ndeclare global {\n${lines.join('\n')}\n}\n`
 }
 

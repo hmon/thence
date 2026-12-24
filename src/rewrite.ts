@@ -5,6 +5,8 @@ export type Rewritten = {
   code: string
   /** The names that `import { … } from 'effect'` takes, or null when it can take any. */
   names: string[] | null
+  /** The names that it exports. */
+  exports: string[]
   /** The modules that it uses without an import. */
   globals: string[]
   /** Has a top-level `await`, or an `import.meta` that stays. Bun cannot precompile a bundle with those. */
@@ -323,5 +325,8 @@ export const rewrite = (file: string, text: string, { isMain, libraryPath, find,
     const { isEdit, original, at: start } = pieces[low]!
     return Math.max(0, (isEdit ? original : original + at - start) - (line === 0 ? 0 : lines[line - 1]! + 1))
   }
-  return { code, names, globals: free.map((name) => globals[name]![0]), needsModule, patterns, column }
+  const exports = nodes(program.body)
+    .filter(({ type }) => type === 'ExportNamedDeclaration')
+    .flatMap((node) => [...topLevel(node.declaration ? [node] : []), ...node.specifiers.map(({ exported }: Node) => exported.name)])
+  return { code, exports, names, globals: free.map((name) => globals[name]![0]), needsModule, patterns, column }
 }

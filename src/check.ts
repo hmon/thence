@@ -47,6 +47,24 @@ export const init = async (folder: string, cache: string, build: string) => {
   else console.log(`tsconfig.json was already there, so it was not changed. Add this to it: "extends": "./.thence/tsconfig.json"`)
 }
 
+/** The statements that make an effect and do nothing with it. */
+const forgotten = (ts: typeof TypeScript, checker: TypeScript.TypeChecker, source: TypeScript.SourceFile): TypeScript.Expression[] => {
+  const found: TypeScript.Expression[] = []
+  const isEffect = (type: TypeScript.Type): boolean =>
+    type.isUnion() ? type.types.some(isEffect) : checker.getPropertyOfType(type, '~effect/Effect') !== undefined
+  const visit = (node: TypeScript.Node) => {
+    if (ts.isExpressionStatement(node)) {
+      const { expression } = node
+      const operator = ts.isBinaryExpression(expression) ? expression.operatorToken.kind : ts.SyntaxKind.Unknown
+      const isAssignment = operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment
+      if (!isAssignment && !ts.isYieldExpression(expression) && isEffect(checker.getTypeAtLocation(expression))) found.push(expression)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return found
+}
+
 /** Checks the types of a program, and that it gets every service it needs. Resolves with whether it is right. */
 export const check = async (main: string, cache: string, build: string): Promise<boolean> => {
   const folder = await unpackTypes(cache, build)
@@ -64,10 +82,15 @@ export const check = async (main: string, cache: string, build: string): Promise
   // A second file looks at the default export, because nothing else says what it has to be.
   const probe = join(dirname(main), `.${basename(main)}.thence.ts`)
   const text = `import type { Effect } from 'effect'
-import type { Services } from 'thence'
+import type { Command } from 'effect/cli'
+import type { Options, Services } from 'thence'
 import type program from './${basename(main)}'
+import type * as all from './${basename(main)}'
 type Result = typeof program extends (...args: any) => infer R ? R : typeof program
+type Given = typeof all extends { options: infer O } ? (O extends Command.Command.Config ? [Options<O>] : 'wrong') : []
 export type Is = [Result] extends [Effect.Effect<any, any, any>] ? true : false
+export type HasOptions = Given extends 'wrong' ? false : true
+export type Fits = typeof program extends (...args: infer P) => any ? (Given extends P ? true : false) : true
 export type Missing = Result extends Effect.Effect<any, any, infer R> ? Exclude<R, Services> : never`
   const host = ts.createCompilerHost(options)
   const { getSourceFile, fileExists, readFile } = host
@@ -85,12 +108,19 @@ export type Missing = Result extends Effect.Effect<any, any, infer R> ? Exclude<
     const at = exported?.declarations?.[0]
     problems.push({ category: ts.DiagnosticCategory.Error, code: 0, file, start: at?.getStart() ?? 0, length: at ? 'export default'.length : 0, messageText: message })
   }
+  for (const source of program.getSourceFiles())
+    if (!source.isDeclarationFile && source.fileName !== probe && !source.fileName.includes('/node_modules/'))
+      for (const node of forgotten(ts, checker, source))
+        problems.push({ category: ts.DiagnosticCategory.Error, code: 0, file: source, start: node.getStart(source), length: node.getEnd() - node.getStart(source), messageText: 'this effect never runs. Put yield* before it, or void if that is intended' })
   // With errors in the types themselves, what they say about services means nothing.
   if (problems.length === 0) {
     const typeOf = (name: string) =>
       checker.getTypeAtLocation(program.getSourceFile(probe)!.statements.find((s) => ts.isTypeAliasDeclaration(s) && s.name.text === name)!)
+    const is = (name: string) => checker.typeToString(typeOf(name)) === 'true'
     const missing = typeOf('Missing')
-    if (!exported || checker.typeToString(typeOf('Is')) !== 'true') say('the default export must be a function* or an Effect')
+    if (!exported || is('Is') === false) say('the default export must be a function* or an Effect')
+    else if (is('HasOptions') === false) say('the exported options must be an object of Argument and Flag values')
+    else if (is('Fits') === false) say('the default export takes something that this program does not give it. A program gets the values of its exported options, and nothing else')
     else if (!(missing.flags & ts.TypeFlags.Never))
       say(`this program needs services that nobody provides: ${(missing.isUnion() ? missing.types : [missing]).map((type) => checker.typeToString(type)).join(', ')}`)
   }

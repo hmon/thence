@@ -9,7 +9,7 @@ bun compare/bun.ts <folder> --min-size 100
 
 | | `thence` | Bun |
 |---|---|---|
-| Lines | 46 | 54 |
+| Lines | 42 | 54 |
 | Imports | 0 | 4 |
 | `Effect.fn` wrappers | 0 | 5 |
 | Start (`--help`) | 29 ms | 179 ms |

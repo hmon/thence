@@ -1,6 +1,5 @@
 function* sizeOf(path: string) {
-  const fs = yield* FileSystem.FileSystem
-  return (yield* fs.stat(path)).size
+  return (yield* FileSystem.stat(path)).size
 }
 
 export default function* () {

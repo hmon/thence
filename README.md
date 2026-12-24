@@ -4,8 +4,7 @@ A runtime for [Effect](https://effect.website) programs, built on [Bun](https://
 
 ```ts
 function* sizeOf(path: string) {
-  const fs = yield* FileSystem.FileSystem
-  return (yield* fs.stat(path)).size
+  return (yield* FileSystem.stat(path)).size
 }
 
 export default function* () {
@@ -19,12 +18,12 @@ Calling a `function*` gives an Effect, so `Effect.retry(sizeOf('package.json'), 
 thence size.ts
 ```
 
-`thence` is one binary with Effect 4.2.1 inside, so a program needs no `node_modules` unless it uses other packages. It provides Effect's own services for Bun: `FileSystem`, `Path`, `Stdio`, `Terminal` and `ChildProcessSpawner`.
+`thence` is one binary with Effect 4.2.1 inside, so a program needs no `node_modules` unless it uses other packages. It provides Effect's own services: `FileSystem`, `Path`, `Stdio`, `Terminal`, `ChildProcessSpawner`, `HttpClient` and those of `effect/crypto`, such as `Digest`. What a program provides itself comes first.
 
 - **Exit codes:** 0 on success, 1 on failure, 130 after Ctrl-C or SIGTERM. Finalizers run first.
-- **Arguments:** `Stdio.Stdio` has them as `args`.
+- **Arguments:** export `options`, see below, or read them all with `yield* Stdio.args`.
 - **Environment:** read it with `Config`. Bun also loads a `.env` file from the current folder.
-- **HTTP client:** provide `FetchHttpClient.layer` from `effect/http`.
+- **HTTP client:** `yield* HttpClient.get('https://example.com')`.
 - **HTTP server:** provide `httpServer({ port })` from `thence`. See [examples/server.ts](examples/server.ts).
 
 ## Effect without imports
@@ -36,14 +35,38 @@ All of Effect is there without an import: its main modules such as `Effect`, `St
 - **`Record` and `Iterable`** are Effect's modules as values, and TypeScript's own types as types.
 - **What a file declares or imports itself comes first,** so `import { Array } from 'effect'` still works.
 
+## Services
+
+The methods of `FileSystem`, `Path`, `Stdio` and `Terminal` are there without asking for the service first: `yield* FileSystem.readFileString(path)`. They still need the service, so a test can provide another one. As they come from a service, those of `Path` are Effects too: `yield* Path.join(a, b)`. An imported `FileSystem` does not have them.
+
+## Options
+
+A program that exports `options` gets their values, and has `--help`, `--version` and clear errors. The parts are those of `effect/cli`. `description` and `version` are optional.
+
+```ts
+export const description = 'Greets someone'
+export const options = {
+  name: Argument.String('name'),
+  times: Flag.Int('times').pipe(Flag.withDefault(1)),
+}
+
+export default function* ({ name, times }: Options<typeof options>) {
+  yield* Console.log(`hi ${name} `.repeat(times))
+}
+```
+
+[examples/dupes.ts](examples/dupes.ts) is a whole tool.
+
 ## Commands
 
 ```sh
 thence size.ts            # run a program
-thence check size.ts      # check its types, and that it gets every service it needs
+thence check size.ts      # check its types, its services, and that no effect is left without yield*
 thence init               # set the folder up for your editor
 thence add <package>      # install a package from npm
 ```
+
+`thence check` reports a line such as `save(user)`, which makes an effect that never runs. Write `void save(user)` if that is intended.
 
 `thence init` writes `.thence`, which has paths of your computer and stays out of git, and a `tsconfig.json` if there is none. Run it again after an update of `thence`.
 
@@ -97,4 +120,4 @@ bun run test       # builds dist/thence, then tests it
 bun scripts/build.ts linux-x64    # or linux-arm64: builds dist/thence-linux-x64
 ```
 
-`scripts/build.ts` packs Effect and compiles the binary. In it, `src/main.ts` starts a program, `src/bundle.ts` builds and saves its bundle, and `src/rewrite.ts` turns each `function*` into an Effect, `src/program/calls.ts` runs it, and `src/check.ts` has `check` and `init`. `scripts/globals.ts` decides the names that need no import. `src/program/` is the part that is bundled with every program.
+`scripts/build.ts` packs Effect and compiles the binary. In it, `src/main.ts` starts a program, `src/bundle.ts` builds and saves its bundle, and `src/rewrite.ts` turns each `function*` into an Effect, `src/program/calls.ts` runs it, and `src/check.ts` has `check` and `init`. `scripts/globals.ts` decides the names that need no import, and `scripts/services.ts` writes the methods of `FileSystem` and the like. `src/program/` is the part that is bundled with every program.

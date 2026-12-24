@@ -3,6 +3,7 @@ import { Glob } from 'bun'
 import { readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { globalsOf, globalTypes, webTypes } from './globals.ts'
+import { direct, directModule } from './services.ts'
 
 const root = dirname(import.meta.dir)
 const dist = dirname(Bun.resolveSync('effect', root))
@@ -36,8 +37,14 @@ const isPublic = (file: string) =>
 const specifierOf = (file: string) => 'effect/' + file.replace(/(\/index)?\.js$/, '')
 const modules = files.filter(isPublic)
 
-const services = ['FileSystem.js', 'Path.js', 'Stdio.js', 'Terminal.js', 'process/ChildProcessSpawner.js']
-const needsServices = modules.filter((file) => !reaches(file).isDisjointFrom(new Set(services)))
+const needs = (services: string[]) => modules.filter((file) => !reaches(file).isDisjointFrom(new Set(services))).map(specifierOf)
+const crypto = ['Aead', 'Cipher', 'Digest', 'Kdf', 'KeyAgreement', 'KeyWrap', 'Mac', 'SecureRandom', 'Signature']
+/** What a program gets without asking: the module that exports it as `layer`, and the modules that can need it. */
+const layers = {
+  'thence:services': needs(['FileSystem.js', 'Path.js', 'Stdio.js', 'Terminal.js', 'process/ChildProcessSpawner.js']).concat('thence', direct.map((name) => `thence:${name}`)),
+  'thence:http': needs(['http/HttpClient.js']),
+  'thence:crypto': needs(crypto.map((name) => `crypto/${name}.js`)),
+}
 
 // What a program is bundled with. thence unpacks this into its cache folder.
 const packages = ['effect', '@effect/platform-bun', '@effect/platform-node-shared', 'ws']
@@ -54,8 +61,11 @@ if (!library[config]?.includes('...import.meta?.env')) throw new Error(`${config
 library[config] = library[config].replace('...import.meta?.env', '')
 
 const globals = globalsOf(dist)
+const moduleOf = directModule(dist)
+const directModules = Object.fromEntries(direct.map((name) => [name, moduleOf(name)]))
+for (const name of direct) library[`thence/${name}.js`] = directModules[name]!.code
 for (const [module] of Object.values(globals))
-  if (module !== 'thence' && !modules.some((file) => specifierOf(file) === module)) throw new Error(`${module} is not public`)
+  if (!module.startsWith('thence') && !modules.some((file) => specifierOf(file) === module)) throw new Error(`${module} is not public`)
 
 const packed = await Bun.zstdCompress(
   JSON.stringify({
@@ -67,11 +77,14 @@ const packed = await Bun.zstdCompress(
       'thence:run': 'thence/run.ts',
       'thence:calls': 'thence/calls.ts',
       'thence:hidden': 'thence/hidden.ts',
+      ...Object.fromEntries(direct.map((name) => [`thence:${name}`, `thence/${name}.js`])),
       'thence:services': 'node_modules/@effect/platform-bun/dist/BunServices.js',
+      'thence:http': 'node_modules/effect/dist/http/FetchHttpClient.js',
+      'thence:crypto': 'node_modules/@effect/platform-bun/dist/BunCrypto.js',
     },
     effect: (await Bun.file(join(root, 'node_modules/effect/package.json')).json()).version,
     globals,
-    needsServices: ['thence', ...needsServices.map(specifierOf)],
+    layers,
   }),
   { level: 19 },
 )
@@ -88,6 +101,7 @@ await add('src/types', '*.d.ts', 'thence')
 await add('src/program', 'types.d.ts', 'thence')
 const typescript = join(root, 'node_modules/typescript/lib')
 types['thence/effect.d.ts'] = globalTypes(globals, typescript)
+for (const name of direct) types[`thence/${name}.d.ts`] = directModules[name]!.types
 types['thence/web.d.ts'] = webTypes(globals, typescript)
 const packedTypes = await Bun.zstdCompress(JSON.stringify(types), { level: 19 })
 await Bun.write(join(root, 'src/types.gen.bin'), packedTypes)
@@ -127,5 +141,5 @@ const result = await Bun.build({
 // Bun 1.4.4 leaves a copy of itself behind after each compile.
 for (const file of new Glob('.*.bun-build').scanSync({ cwd: process.cwd(), dot: true })) rmSync(file)
 if (target) rmSync(modulesFolder, { recursive: true })
-console.log(`dist/thence${target ? `-${target}` : ''}: ${modules.length} Effect modules, ${needsServices.length} of them need services`)
+console.log(`dist/thence${target ? `-${target}` : ''}: ${modules.length} Effect modules, ${layers['thence:services'].length} of them need services`)
 if (!result.success) process.exit(1)
