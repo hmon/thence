@@ -8,7 +8,7 @@ import library from './library.gen.bin' with { type: 'file' }
 import { type Rewritten, rewrite } from './rewrite.ts'
 import { type Entry, find, hash } from './saved.ts'
 
-type Library = { files: Record<string, string>; modules: Record<string, string>; needsServices: string[]; effect: string }
+type Library = { files: Record<string, string>; modules: Record<string, string>; needsServices: string[]; effect: string; globals: Record<string, [module: string, name?: string]> }
 
 /** A problem in the program, to print without a stack. */
 export class Problem extends Error {}
@@ -58,7 +58,7 @@ export const bundle = async (main: string, cache: string, build: string): Promis
     await removeOld(cache, build)
     await unpack(root)
   }
-  const { modules, needsServices, effect }: Omit<Library, 'files'> = await Bun.file(join(root, 'library.json')).json()
+  const { modules, needsServices, effect, globals }: Omit<Library, 'files'> = await Bun.file(join(root, 'library.json')).json()
   const libraryPath = (specifier: string) => (Object.hasOwn(modules, specifier) ? join(root, modules[specifier]!) : undefined)
 
   const originals = new Map<string, { text: string; column: Rewritten['column'] }>()
@@ -78,7 +78,7 @@ export const bundle = async (main: string, cache: string, build: string): Promis
     const text = new TextDecoder().decode(bytes).replace(/^#!/, '//')
     let rewritten: Rewritten
     try {
-      rewritten = rewrite(file, text, { isMain: file === main, libraryPath, find })
+      rewritten = rewrite(file, text, { isMain: file === main, libraryPath, find, globals })
     } catch (error) {
       throw error instanceof SyntaxError ? new Problem(error.message) : error
     }
@@ -89,6 +89,7 @@ export const bundle = async (main: string, cache: string, build: string): Promis
       for (const path of matches) found.add(path)
     }
     needsModule ||= rewritten.needsModule
+    for (const module of rewritten.globals) used.add(module)
     // Unlike the syntax tree, this leaves out imports that only types use.
     for (const { path } of new Bun.Transpiler({ loader }).scanImports(text)) {
       if (/^\.{0,2}\//.test(path)) {

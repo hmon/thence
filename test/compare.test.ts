@@ -13,7 +13,7 @@ const files = { a: 'same', 'in/b': 'same', c: 'diff', 'in/big': big, big, 'big-e
 for (const [name, text] of Object.entries(files)) await Bun.write(join(folder, name), text)
 
 const commands = [
-  [process.env.THENCE ?? 'dist/thence', 'compare/thence.ts'],
+  [process.env.THENCE ?? 'dist/thence', 'examples/dupes.ts'],
   [process.execPath, 'compare/bun.ts'],
 ]
 for (const command of commands)

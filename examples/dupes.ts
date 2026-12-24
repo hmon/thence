@@ -1,7 +1,3 @@
-import { Console, Effect, FileSystem, Path, Stream } from 'effect'
-import { Argument, Command, Flag } from 'effect/cli'
-import { Digest } from 'effect/crypto'
-
 type Found = { path: string; size: bigint }
 
 const skip = (path: string) => (error: { message: string }) => Effect.as(Console.error(`skipped ${path}: ${error.message}`), [])

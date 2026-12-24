@@ -1,5 +1,3 @@
-import { Console, FileSystem } from 'effect'
-
 function* sizeOf(path: string) {
   const fs = yield* FileSystem.FileSystem
   return (yield* fs.stat(path)).size

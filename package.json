@@ -4,8 +4,8 @@
   "type": "module",
   "exports": "./src/program/std.ts",
   "scripts": {
-    "build": "bun scripts/build.ts",
-    "check": "tsc",
+    "build": "bun scripts/build.ts && ./dist/thence init examples",
+    "check": "tsc && tsc -p examples",
     "test": "bun run build && bun test ./test"
   },
   "devDependencies": {

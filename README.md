@@ -3,8 +3,6 @@
 A runtime for [Effect](https://effect.website) programs, built on [Bun](https://bun.sh). A program is a TypeScript file whose default export is a `function*`. In it, `yield*` runs an effect:
 
 ```ts
-import { Console, FileSystem } from 'effect'
-
 function* sizeOf(path: string) {
   const fs = yield* FileSystem.FileSystem
   return (yield* fs.stat(path)).size
@@ -28,6 +26,15 @@ thence size.ts
 - **Environment:** read it with `Config`. Bun also loads a `.env` file from the current folder.
 - **HTTP client:** provide `FetchHttpClient.layer` from `effect/http`.
 - **HTTP server:** provide `httpServer({ port })` from `thence`. See [examples/server.ts](examples/server.ts).
+
+## Effect without imports
+
+All of Effect is there without an import: its main modules such as `Effect`, `Stream` and `FileSystem`, those of `effect/cli`, `effect/http` and so on, the functions `pipe`, `flow` and `identity`, and `httpServer` from `thence`. A program is only bundled with what it uses.
+
+- **JavaScript keeps its own names.** Effect's version starts with `Effect`: `EffectArray`, `EffectString`, `EffectNumber`, `EffectBoolean`, `EffectBigInt`, `EffectSymbol`, `EffectRegExp`, `EffectRequest`, `EffectResponse`, `EffectHeaders`, `EffectEvent` and `EffectWorker`.
+- **Some names exist twice in Effect.** `Command` and `Prompt` are those of `effect/cli`, `Chat` of `effect/chat` and `Model` of `effect/schema`. The others are `UiCommand`, `AiPrompt`, `AiChat`, `AiModel` and `RpcUtils`.
+- **`Record` and `Iterable`** are Effect's modules as values, and TypeScript's own types as types.
+- **What a file declares or imports itself comes first,** so `import { Array } from 'effect'` still works.
 
 ## Commands
 
@@ -85,8 +92,9 @@ Needs Bun 1.4.4, the version that ends up inside the binary.
 ```sh
 bun install
 bun run check      # types
+bun run build      # builds dist/thence, and sets examples/ up for an editor
 bun run test       # builds dist/thence, then tests it
 bun scripts/build.ts linux-x64    # or linux-arm64: builds dist/thence-linux-x64
 ```
 
-`scripts/build.ts` packs Effect and compiles the binary. In it, `src/main.ts` starts a program, `src/bundle.ts` builds and saves its bundle, and `src/rewrite.ts` turns each `function*` into an Effect, `src/program/calls.ts` runs it, and `src/check.ts` has `check` and `init`. `src/program/` is the part that is bundled with every program.
+`scripts/build.ts` packs Effect and compiles the binary. In it, `src/main.ts` starts a program, `src/bundle.ts` builds and saves its bundle, and `src/rewrite.ts` turns each `function*` into an Effect, `src/program/calls.ts` runs it, and `src/check.ts` has `check` and `init`. `scripts/globals.ts` decides the names that need no import. `src/program/` is the part that is bundled with every program.

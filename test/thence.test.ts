@@ -1,9 +1,11 @@
 // Runs programs with the built binary, in folders where nothing is installed.
-import { afterAll, beforeAll, expect, test as serial } from 'bun:test'
+import { afterAll, beforeAll, expect, setDefaultTimeout, test as serial } from 'bun:test'
 import { mkdtemp, readdir, readFile, realpath, rm, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// Many programs start at the same time here, next to the type checker.
+setDefaultTimeout(60_000)
 const test = serial.concurrent
 /** `THENCE=/path` tests another build. */
 const binary = process.env.THENCE ?? join(import.meta.dir, '../dist/thence')
@@ -253,7 +255,7 @@ test('can load every module, by name and all at once', async () => {
   )
   expect(result).toMatchObject({ out: `${names.length} object\n`, err: '', code: 0 })
   // All of Effect takes a while to bundle when the other tests run too.
-}, 30_000)
+})
 
 test('passes arguments and the environment', async () => {
   const result = await run(
@@ -428,7 +430,7 @@ export default ${end}`
     expect(result.out + result.err).toContain(text)
     expect(result.code).toBe(code)
   }
-}, 60_000)
+})
 
 test('sets a folder up for an editor, and leaves an existing tsconfig.json alone', async () => {
   const { cwd, code } = await command(['init'], { 'main.ts': `import { Effect } from 'effect'\nimport { httpServer } from 'thence'\nexport default Effect.succeed(httpServer)` })
@@ -438,7 +440,7 @@ test('sets a folder up for an editor, and leaves an existing tsconfig.json alone
   const own = await command(['init'], { 'tsconfig.json': '{}' })
   expect(own.out).toContain('"extends"')
   expect(await readFile(join(own.cwd, 'tsconfig.json'), 'utf8')).toBe('{}')
-}, 60_000)
+})
 
 test('adds a package', async () => {
   const { cwd, code } = await command(['add', './local'], { 'local/package.json': '{"name":"local","version":"1.0.0"}', 'package.json': '{}' }, { HOME: root })
@@ -459,4 +461,47 @@ test('removes what old versions and deleted programs left', async () => {
   await run('export default function* () {}', { env })
   // The recent version, this version, and the one program that is still there.
   expect((await readdir(join(cache, 'thence'))).length).toBe(3)
+})
+
+const packedLibrary = async () => JSON.parse((await Bun.zstdDecompress(await Bun.file(join(import.meta.dir, '../src/library.gen.bin')).bytes())).toString())
+
+test('has all of Effect without an import, when run and when checked', async () => {
+  const names = Object.keys((await packedLibrary()).globals)
+  expect(names.length).toBeGreaterThan(450)
+  const program = `const all: object[] = [${names.join(', ')}]
+export default Console.log(all.filter((part) => part !== undefined).length)`
+  const { cwd, out, err, code } = await run(program)
+  expect({ out, err, code }).toEqual({ out: `${names.length}\n`, err: '', code: 0 })
+  const checked = Bun.spawn([binary, 'check', join(cwd, 'main.ts')], { env: { PATH: process.env.PATH, XDG_CACHE_HOME: join(root, 'cache') }, stdout: 'pipe' })
+  expect(await checked.stdout.text()).toContain('is right')
+})
+
+test('keeps the names of JavaScript, of TypeScript and of the program', async () => {
+  const program = `import { twice } from './twice.ts'
+import { Array as Arr } from 'effect'
+type Query = { a: Record<string, number> }
+const Host = 'mine'
+class Route { name = 'route' }
+var { Scene, ...rest } = { Scene: 1, b: 2 }
+const query: Query = { a: Record.map({ x: 1 }, (n) => n + 1) }
+const web: number = new Response('hi').status
+const list: Array<number> = Array.from([1, 2])
+const inner = (Option: string) => Option + { Stream: 'key' }.Stream
+export default function* () {
+  const sum: number = yield* Stream.runFold(Stream.make(...list), () => 0, (a, b) => a + b)
+  const failed: Exit.Exit<never, string> = yield* Effect.exit(Effect.fail('no'))
+  yield* Console.log(Host, new Route().name, Scene, rest.b, query.a.x, web, sum, inner('arg'), failed._tag, yield* twice(4), Arr.last(list)._tag, EffectArray.head(list)._tag, pipe(1, Number.isInteger))
+}`
+  const files = { 'main.ts': program, 'twice.ts': 'export function* twice(n: number) { return (yield* Effect.succeed(n)) * 2 }' }
+  const { out, err, code } = await run(program, { files })
+  expect({ out, err, code }).toEqual({ out: 'mine route 1 2 2 200 3 argkey Failure 8 Some Some true\n', err: '', code: 0 })
+  const checked = await command(['check', 'main.ts'], files)
+  expect(checked.out).toBe('main.ts is right\n')
+  const wrong = await command(['check', 'main.ts'], { 'main.ts': 'export default Efect.void' })
+  expect(wrong.out).toContain("Cannot find name 'Efect'")
+})
+
+test('checks the examples', async () => {
+  for (const file of ['examples/hello.ts', 'examples/size.ts', 'examples/server.ts', 'examples/dupes.ts'])
+    expect((await command(['check', 'main.ts'], { 'main.ts': await Bun.file(join(import.meta.dir, '..', file)).text() })).out).toBe('main.ts is right\n')
 })

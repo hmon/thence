@@ -1,15 +1,16 @@
 # The same program twice
 
-A small tool that lists files with the same content, written for `thence` (`thence.ts`) and for plain Bun with Effect (`bun.ts`). `test/compare.test.ts` checks that both do the same.
+A small tool that lists files with the same content, written for `thence` ([examples/dupes.ts](../examples/dupes.ts)) and for plain Bun with Effect (`bun.ts`). `test/compare.test.ts` checks that both do the same.
 
 ```sh
-./dist/thence compare/thence.ts <folder> --min-size 100
+./dist/thence examples/dupes.ts <folder> --min-size 100
 bun compare/bun.ts <folder> --min-size 100
 ```
 
 | | `thence` | Bun |
 |---|---|---|
-| Lines | 50 | 54 |
+| Lines | 46 | 54 |
+| Imports | 0 | 4 |
 | `Effect.fn` wrappers | 0 | 5 |
 | Start (`--help`) | 29 ms | 179 ms |
 | Start, bundled with bytecode | done by itself | 37 ms |

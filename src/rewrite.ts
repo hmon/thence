@@ -5,6 +5,8 @@ export type Rewritten = {
   code: string
   /** The names that `import { … } from 'effect'` takes, or null when it can take any. */
   names: string[] | null
+  /** The modules that it uses without an import. */
+  globals: string[]
   /** Has a top-level `await`, or an `import.meta` that stays. Bun cannot precompile a bundle with those. */
   needsModule: boolean
   /** Files that an `import()` with a template can load, by the pattern to find them again. */
@@ -18,6 +20,8 @@ export type Options = {
   libraryPath: (specifier: string) => string | undefined
   /** The files that match an absolute pattern. */
   find: (pattern: string) => string[]
+  /** The names that stand for a module of Effect, or for one export of it. */
+  globals: Record<string, [module: string, name?: string]>
 }
 
 const hidden = ['process', 'Bun', 'Buffer', 'fetch', 'WebSocket', 'EventSource', 'Worker', 'global', 'require', 'module']
@@ -44,11 +48,27 @@ const declared = (node: Node | null): string[] => {
   return nodes([node.properties, node.elements, node.argument].filter(Boolean)).flatMap(declared)
 }
 
+/** The names that a file declares for all of itself. */
+const topLevel = (statements: Node[]): string[] =>
+  statements.flatMap((statement) => {
+    const node: Node = statement.declaration ?? statement
+    if (node.type === 'ImportDeclaration') return node.specifiers.map(({ local }: Node) => local.name)
+    if (node.type === 'VariableDeclaration') return node.declarations.flatMap(({ id }: Node) => declared(id))
+    if (node.id) return declared(node.id)
+    return vars(node)
+  })
+/** The `var` declarations in a statement, which belong to the function or file around it. */
+const vars = (node: Node): string[] => {
+  if (/Function|^Class/.test(node.type)) return []
+  if (node.type === 'VariableDeclaration' && node.kind === 'var') return node.declarations.flatMap(({ id }: Node) => declared(id))
+  return children(node).flatMap(vars)
+}
+
 /**
  * Turns each `function*` of a program's file into one whose calls are Effects, hides the host's globals, and points
  * imports of Effect at the copy inside thence. Every line keeps its number.
  */
-export const rewrite = (file: string, text: string, { isMain, libraryPath, find }: Options): Rewritten => {
+export const rewrite = (file: string, text: string, { isMain, libraryPath, find, globals }: Options): Rewritten => {
   const { program, comments, errors } = parse(file, text)
   if (errors.length > 0) throw new SyntaxError(`${errors[0]!.message}\n${errors[0]!.codeframe ?? file}`)
 
@@ -65,7 +85,15 @@ export const rewrite = (file: string, text: string, { isMain, libraryPath, find 
   const replace = (start: number, end: number, text: string) => void edits.push({ start, end, text })
   const insert = (at: number, text: string) => replace(at, at, text)
 
-  const own = new Set<string>()
+  const own = new Set(topLevel(program.body))
+  const mentioned = new Set<string>()
+  const mention = (node: Node, parent?: Node) => {
+    const isName = parent && !parent.computed && ((parent.type === 'MemberExpression' && parent.property === node) || (parent.type === 'Property' && parent.key === node && !parent.shorthand))
+    if ((node.type === 'Identifier' || node.type === 'JSXIdentifier') && !isName) mentioned.add(node.name)
+    for (const child of children(node)) mention(child, node)
+  }
+  mention(program)
+  const free = [...mentioned].filter((name) => Object.hasOwn(globals, name) && !own.has(name))
   const fromEffect = new Set<string>(
     nodes(program.body)
       .filter((node) => node.type === 'ImportDeclaration' && /^effect(\/|$)/.test(node.source.value))
@@ -81,6 +109,8 @@ export const rewrite = (file: string, text: string, { isMain, libraryPath, find 
           .map(({ local }: Node) => local.name),
       ),
   )
+  for (const name of free) fromEffect.add(name)
+  if (free.includes('Effect')) effectNames.add('Effect')
   let names: string[] | null = []
   let needsModule = false
   const patterns: Rewritten['patterns'] = {}
@@ -126,7 +156,6 @@ export const rewrite = (file: string, text: string, { isMain, libraryPath, find 
         if (!node.source) break
         point(node.source)
         const specifiers: Node[] = node.specifiers ?? []
-        if (node.type === 'ImportDeclaration') for (const { local } of specifiers) own.add(local.name)
         if (node.source.value !== 'effect') return
         const named = specifiers.map((s) => (s.type === 'ImportSpecifier' ? s.imported : s.type === 'ExportSpecifier' ? s.local : undefined)?.name)
         if (node.type === 'ExportAllDeclaration' || named.includes(undefined)) names = null
@@ -153,14 +182,6 @@ export const rewrite = (file: string, text: string, { isMain, libraryPath, find 
           throw new SyntaxError(`import() needs a fixed path, or a template that starts with a folder such as \`./plugins/\${name}.ts\`, at ${at(node)}`)
         point(node.source)
         if (node.source.value === 'effect') names = null
-        break
-      case 'VariableDeclarator':
-        if (!inFunction) for (const name of declared(node.id)) own.add(name)
-        break
-      case 'FunctionDeclaration':
-      case 'ClassDeclaration':
-      case 'TSEnumDeclaration':
-        if (!inFunction && node.id) own.add(node.id.name)
         break
       case 'AwaitExpression':
         needsModule ||= !inFunction
@@ -272,6 +293,11 @@ export const rewrite = (file: string, text: string, { isMain, libraryPath, find 
   let header = missing.length > 0 ? `import { ${missing.join(', ')} } from ${JSON.stringify(libraryPath('thence:hidden'))};` : ''
   if (usesCalls) header += `import * as $thence from ${JSON.stringify(libraryPath('thence:calls'))};`
 
+  for (const name of free) {
+    const [module, exported] = globals[name]!
+    header += `import ${exported ? `{ ${exported} }` : `* as ${name}`} from ${JSON.stringify(libraryPath(module))};`
+  }
+
   let code = header
   let position = 0
   /** Where each edit, and the text after it, starts in the code and in the original. */
@@ -297,5 +323,5 @@ export const rewrite = (file: string, text: string, { isMain, libraryPath, find 
     const { isEdit, original, at: start } = pieces[low]!
     return Math.max(0, (isEdit ? original : original + at - start) - (line === 0 ? 0 : lines[line - 1]! + 1))
   }
-  return { code, names, needsModule, patterns, column }
+  return { code, names, globals: free.map((name) => globals[name]![0]), needsModule, patterns, column }
 }

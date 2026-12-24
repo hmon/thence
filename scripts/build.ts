@@ -2,6 +2,7 @@
 import { Glob } from 'bun'
 import { readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { globalsOf, globalTypes, webTypes } from './globals.ts'
 
 const root = dirname(import.meta.dir)
 const dist = dirname(Bun.resolveSync('effect', root))
@@ -52,6 +53,10 @@ const config = 'node_modules/effect/dist/ConfigProvider.js'
 if (!library[config]?.includes('...import.meta?.env')) throw new Error(`${config} has changed: check its use of import.meta`)
 library[config] = library[config].replace('...import.meta?.env', '')
 
+const globals = globalsOf(dist)
+for (const [module] of Object.values(globals))
+  if (module !== 'thence' && !modules.some((file) => specifierOf(file) === module)) throw new Error(`${module} is not public`)
+
 const packed = await Bun.zstdCompress(
   JSON.stringify({
     files: library,
@@ -65,6 +70,7 @@ const packed = await Bun.zstdCompress(
       'thence:services': 'node_modules/@effect/platform-bun/dist/BunServices.js',
     },
     effect: (await Bun.file(join(root, 'node_modules/effect/package.json')).json()).version,
+    globals,
     needsServices: ['thence', ...needsServices.map(specifierOf)],
   }),
   { level: 19 },
@@ -80,6 +86,9 @@ await add('node_modules/effect/dist', '**/*.d.ts', 'effect')
 await add('node_modules/typescript/lib', '{typescript.js,lib.d.ts,lib.*.d.ts}', 'typescript')
 await add('src/types', '*.d.ts', 'thence')
 await add('src/program', 'types.d.ts', 'thence')
+const typescript = join(root, 'node_modules/typescript/lib')
+types['thence/effect.d.ts'] = globalTypes(globals, typescript)
+types['thence/web.d.ts'] = webTypes(globals, typescript)
 const packedTypes = await Bun.zstdCompress(JSON.stringify(types), { level: 19 })
 await Bun.write(join(root, 'src/types.gen.bin'), packedTypes)
 

@@ -1,0 +1,7 @@
+{
+  "extends": "./.thence/tsconfig.json",
+  "include": [
+    "**/*.ts",
+    "**/*.tsx"
+  ]
+}

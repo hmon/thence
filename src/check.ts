@@ -16,11 +16,12 @@ const config = (types: string) => ({
     target: 'esnext',
     module: 'esnext',
     moduleResolution: 'bundler',
-    lib: ['esnext', 'dom'],
+    lib: ['esnext'],
     types: [],
     strict: true,
     noEmit: true,
     skipLibCheck: true,
+    moduleDetection: 'force',
     resolveJsonModule: true,
     allowImportingTsExtensions: true,
     paths: {
@@ -29,7 +30,7 @@ const config = (types: string) => ({
       thence: [join(types, 'thence/thence.d.ts')],
     },
   },
-  files: [join(types, 'thence/types.d.ts'), join(types, 'thence/globals.d.ts')],
+  files: ['types', 'globals', 'effect', 'web'].map((name) => join(types, `thence/${name}.d.ts`)),
 })
 
 /** Sets a folder up for an editor. */
@@ -56,7 +57,7 @@ export const check = async (main: string, cache: string, build: string): Promise
   const { paths, ...defaults } = base.compilerOptions
   const chosen = read?.config?.compilerOptions ?? {}
   const { options, errors } = ts.convertCompilerOptionsFromJson(
-    { ...defaults, ...chosen, noEmit: true, paths: { ...chosen.paths, ...paths } },
+    { ...defaults, ...chosen, lib: defaults.lib, noEmit: true, paths: { ...chosen.paths, ...paths } },
     own ? dirname(own) : dirname(main),
   )
 
