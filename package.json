@@ -1,0 +1,18 @@
+{
+  "name": "thence",
+  "private": true,
+  "type": "module",
+  "exports": "./src/program/std.ts",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "check": "tsc",
+    "test": "bun run build && bun test ./test"
+  },
+  "devDependencies": {
+    "@effect/platform-bun": "4.2.1",
+    "@types/bun": "1.4.4",
+    "effect": "4.2.1",
+    "oxc-parser": "0.164.0",
+    "typescript": "5.9.3"
+  }
+}

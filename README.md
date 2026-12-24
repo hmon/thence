@@ -1,0 +1,92 @@
+# thence
+
+A runtime for [Effect](https://effect.website) programs, built on [Bun](https://bun.sh). A program is a TypeScript file whose default export is a `function*`. In it, `yield*` runs an effect:
+
+```ts
+import { Console, FileSystem } from 'effect'
+
+function* sizeOf(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return (yield* fs.stat(path)).size
+}
+
+export default function* () {
+  yield* Console.log(yield* sizeOf('package.json'))
+}
+```
+
+Calling a `function*` gives an Effect, so `Effect.retry(sizeOf('package.json'), …)` and `sizeOf('package.json').pipe(…)` work without a wrapper. TypeScript knows its errors and services. An ordinary generator, one that yields plain values to a `for` loop, still works as usual.
+
+```sh
+thence size.ts
+```
+
+`thence` is one binary with Effect 4.2.1 inside, so a program needs no `node_modules` unless it uses other packages. It provides Effect's own services for Bun: `FileSystem`, `Path`, `Stdio`, `Terminal` and `ChildProcessSpawner`.
+
+- **Exit codes:** 0 on success, 1 on failure, 130 after Ctrl-C or SIGTERM. Finalizers run first.
+- **Arguments:** `Stdio.Stdio` has them as `args`.
+- **Environment:** read it with `Config`. Bun also loads a `.env` file from the current folder.
+- **HTTP client:** provide `FetchHttpClient.layer` from `effect/http`.
+- **HTTP server:** provide `httpServer({ port })` from `thence`. See [examples/server.ts](examples/server.ts).
+
+## Commands
+
+```sh
+thence size.ts            # run a program
+thence check size.ts      # check its types, and that it gets every service it needs
+thence init               # set the folder up for your editor
+thence add <package>      # install a package from npm
+```
+
+`thence init` writes `.thence`, which has paths of your computer and stays out of git, and a `tsconfig.json` if there is none. Run it again after an update of `thence`.
+
+## Cleanup
+
+`finally` blocks and `using` variables work as they look: they run when an effect succeeds, fails or is interrupted, and `finally` can use `yield*`.
+
+```ts
+function* copy() {
+  using file = open('a.txt')
+  try {
+    yield* work(file)
+  } finally {
+    yield* Console.log('done')
+  }
+}
+```
+
+`catch` only gets what JavaScript throws. For the errors of an effect, use `Effect.catchTag` and the like, which know their types.
+
+## Spans
+
+With `THENCE_SPANS=1`, each named `function*` is a tracing span, as with `Effect.fn('name')`. The program provides the tracer.
+
+## What a program can import
+
+Its own files, `effect`, any public `effect/*` module, `thence`, and installed packages. Packages get the Effect inside `thence`, whatever version they ask for. `import()` takes a fixed path or a template such as `` `./plugins/${name}.ts` ``.
+
+In the program's own files, Node's and Bun's modules cannot be imported, and `process`, `Bun`, `fetch` and similar globals are `undefined`. Packages can use all of them.
+
+This prevents accidents. **It is not a sandbox:** code that wants to reach Node's APIs still can, so do not run programs you don't trust.
+
+## How a program starts
+
+The first time, `thence` rewrites each `function*` of the program, bundles the program with the parts of Effect that it uses, and saves the result in `~/.cache/thence`, or in `$XDG_CACHE_HOME/thence` if that is set. Later starts run the saved bundle. `thence` compares the program's files with it each time, so an edit always counts. Each version of `thence` keeps about 23 MB there, plus what `thence check` needs. A new version removes what others left more than 30 days ago. You can delete the folder at any time.
+
+Limits:
+
+- A method that assigns to `super.x` stays an ordinary generator.
+- A package with a native addon has not been tried.
+
+## Work on it
+
+Needs Bun 1.4.4, the version that ends up inside the binary.
+
+```sh
+bun install
+bun run check      # types
+bun run test       # builds dist/thence, then tests it
+bun scripts/build.ts linux-x64    # or linux-arm64: builds dist/thence-linux-x64
+```
+
+`scripts/build.ts` packs Effect and compiles the binary. In it, `src/main.ts` starts a program, `src/bundle.ts` builds and saves its bundle, and `src/rewrite.ts` turns each `function*` into an Effect, `src/program/calls.ts` runs it, and `src/check.ts` has `check` and `init`. `src/program/` is the part that is bundled with every program.
