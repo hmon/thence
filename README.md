@@ -37,7 +37,7 @@ All of Effect is there without an import: its main modules such as `Effect`, `St
 
 ## Services
 
-The methods of `FileSystem`, `Path`, `Stdio` and `Terminal` are there without asking for the service first: `yield* FileSystem.readFileString(path)`. They still need the service, so a test can provide another one. As they come from a service, those of `Path` are Effects too: `yield* Path.join(a, b)`. An imported `FileSystem` does not have them.
+The methods of `FileSystem`, `Path`, `Stdio`, `Terminal` and `Digest` are there without asking for the service first: `yield* FileSystem.readFileString(path)`. They still need the service, so a test can provide another one. As they come from a service, those of `Path` are Effects too: `yield* Path.join(a, b)`. An imported `FileSystem` does not have them.
 
 ## Options
 
@@ -47,7 +47,9 @@ A program that exports `options` gets their values, and has `--help`, `--version
 export const description = 'Greets someone'
 export const options = {
   name: Argument.String('name'),
-  times: Flag.Int('times').pipe(Flag.withDefault(1)),
+  times: Flag.Int('times').pipe(
+    Flag.withDefault(1),
+  ),
 }
 
 export default function* ({ name, times }: Options<typeof options>) {
@@ -55,7 +57,7 @@ export default function* ({ name, times }: Options<typeof options>) {
 }
 ```
 
-[examples/dupes.ts](examples/dupes.ts) is a whole tool.
+[examples/dupes.ts](examples/dupes.ts) and [examples/fetch.ts](examples/fetch.ts) are whole tools.
 
 ## Commands
 
@@ -66,7 +68,7 @@ thence init               # set the folder up for your editor
 thence add <package>      # install a package from npm
 ```
 
-`thence check` reports a line such as `save(user)`, which makes an effect that never runs. Write `void save(user)` if that is intended.
+`thence check` reports a line such as `save(user)`, which makes an effect that never runs. Write `void save(user)` if that is intended. It also reports `users.forEach(function* …)`, which ignores the effects. Use a `for` loop with `yield*`, or `Effect.forEach`.
 
 `thence init` writes `.thence`, which has paths of your computer and stays out of git, and a `tsconfig.json` if there is none. Run it again after an update of `thence`.
 

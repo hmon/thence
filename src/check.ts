@@ -47,9 +47,9 @@ export const init = async (folder: string, cache: string, build: string) => {
   else console.log(`tsconfig.json was already there, so it was not changed. Add this to it: "extends": "./.thence/tsconfig.json"`)
 }
 
-/** The statements that make an effect and do nothing with it. */
-const forgotten = (ts: typeof TypeScript, checker: TypeScript.TypeChecker, source: TypeScript.SourceFile): TypeScript.Expression[] => {
-  const found: TypeScript.Expression[] = []
+/** The places that make an effect and do nothing with it, with what to say about them. */
+const forgotten = (ts: typeof TypeScript, checker: TypeScript.TypeChecker, source: TypeScript.SourceFile): [TypeScript.Expression, string][] => {
+  const found: [TypeScript.Expression, string][] = []
   const isEffect = (type: TypeScript.Type): boolean =>
     type.isUnion() ? type.types.some(isEffect) : checker.getPropertyOfType(type, '~effect/Effect') !== undefined
   const visit = (node: TypeScript.Node) => {
@@ -57,8 +57,23 @@ const forgotten = (ts: typeof TypeScript, checker: TypeScript.TypeChecker, sourc
       const { expression } = node
       const operator = ts.isBinaryExpression(expression) ? expression.operatorToken.kind : ts.SyntaxKind.Unknown
       const isAssignment = operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment
-      if (!isAssignment && !ts.isYieldExpression(expression) && isEffect(checker.getTypeAtLocation(expression))) found.push(expression)
+      if (!isAssignment && !ts.isYieldExpression(expression) && isEffect(checker.getTypeAtLocation(expression))) found.push([expression, 'this effect never runs. Put yield* before it, or void if that is intended'])
     }
+    // Such as `list.forEach(function* …)`: what takes the function ignores what it returns.
+    if (ts.isCallExpression(node))
+      for (const argument of node.arguments) {
+        if (!checker.getContextualType(argument)) continue
+        const ignores = (type: TypeScript.Type) => {
+          const signatures = type.getCallSignatures()
+          return signatures.length > 0 && signatures.every((signature) => (signature.getReturnType().flags & ts.TypeFlags.Void) !== 0)
+        }
+        const expected = checker.getNonNullableType(checker.getContextualType(argument)!)
+        if (!(expected.isUnion() ? expected.types.every(ignores) : ignores(expected))) continue
+        if (checker.getTypeAtLocation(argument).getCallSignatures().some((signature) => isEffect(signature.getReturnType()))) {
+          const isLoop = ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'forEach'
+          found.push([argument, `the effects of this function never run. ${isLoop ? 'Use a for loop with yield*, or Effect.forEach' : 'What it is given to ignores what it returns'}`])
+        }
+      }
     ts.forEachChild(node, visit)
   }
   visit(source)
@@ -110,8 +125,8 @@ export type Missing = Result extends Effect.Effect<any, any, infer R> ? Exclude<
   }
   for (const source of program.getSourceFiles())
     if (!source.isDeclarationFile && source.fileName !== probe && !source.fileName.includes('/node_modules/'))
-      for (const node of forgotten(ts, checker, source))
-        problems.push({ category: ts.DiagnosticCategory.Error, code: 0, file: source, start: node.getStart(source), length: node.getEnd() - node.getStart(source), messageText: 'this effect never runs. Put yield* before it, or void if that is intended' })
+      for (const [node, messageText] of forgotten(ts, checker, source))
+        problems.push({ category: ts.DiagnosticCategory.Error, code: 0, file: source, start: node.getStart(source), length: node.getEnd() - node.getStart(source), messageText })
   // With errors in the types themselves, what they say about services means nothing.
   if (problems.length === 0) {
     const typeOf = (name: string) =>
@@ -121,7 +136,8 @@ export type Missing = Result extends Effect.Effect<any, any, infer R> ? Exclude<
     if (!exported || is('Is') === false) say('the default export must be a function* or an Effect')
     else if (is('HasOptions') === false) say('the exported options must be an object of Argument and Flag values')
     else if (is('Fits') === false) say('the default export takes something that this program does not give it. A program gets the values of its exported options, and nothing else')
-    else if (!(missing.flags & ts.TypeFlags.Never))
+    // A `yield*` of an `any` can need anything, so that says nothing.
+    else if (!(missing.flags & (ts.TypeFlags.Never | ts.TypeFlags.Unknown | ts.TypeFlags.Any)))
       say(`this program needs services that nobody provides: ${(missing.isUnion() ? missing.types : [missing]).map((type) => checker.typeToString(type)).join(', ')}`)
   }
 

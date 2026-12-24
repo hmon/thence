@@ -1,7 +1,7 @@
 // Builds dist/thence: one binary holding Bun, every public Effect module and Effect's services for Bun.
 import { Glob } from 'bun'
 import { readFileSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { globalsOf, globalTypes, webTypes } from './globals.ts'
 import { direct, directModule } from './services.ts'
 
@@ -39,11 +39,12 @@ const modules = files.filter(isPublic)
 
 const needs = (services: string[]) => modules.filter((file) => !reaches(file).isDisjointFrom(new Set(services))).map(specifierOf)
 const crypto = ['Aead', 'Cipher', 'Digest', 'Kdf', 'KeyAgreement', 'KeyWrap', 'Mac', 'SecureRandom', 'Signature']
+const directNames = (which: (module: string) => boolean) => direct.filter(which).map((module) => `thence:${basename(module)}`)
 /** What a program gets without asking: the module that exports it as `layer`, and the modules that can need it. */
 const layers = {
-  'thence:services': needs(['FileSystem.js', 'Path.js', 'Stdio.js', 'Terminal.js', 'process/ChildProcessSpawner.js']).concat('thence', direct.map((name) => `thence:${name}`)),
+  'thence:services': needs(['FileSystem.js', 'Path.js', 'Stdio.js', 'Terminal.js', 'process/ChildProcessSpawner.js']).concat('thence', directNames((module) => !module.startsWith('crypto/'))),
   'thence:http': needs(['http/HttpClient.js']),
-  'thence:crypto': needs(crypto.map((name) => `crypto/${name}.js`)),
+  'thence:crypto': needs(crypto.map((name) => `crypto/${name}.js`)).concat(directNames((module) => module.startsWith('crypto/'))),
 }
 
 // What a program is bundled with. thence unpacks this into its cache folder.
@@ -62,8 +63,8 @@ library[config] = library[config].replace('...import.meta?.env', '')
 
 const globals = globalsOf(dist)
 const moduleOf = directModule(dist)
-const directModules = Object.fromEntries(direct.map((name) => [name, moduleOf(name)]))
-for (const name of direct) library[`thence/${name}.js`] = directModules[name]!.code
+const directModules = Object.fromEntries(direct.map((module) => [basename(module), moduleOf(module)]))
+for (const [name, { code }] of Object.entries(directModules)) library[`thence/${name}.js`] = code
 for (const [module] of Object.values(globals))
   if (!module.startsWith('thence') && !modules.some((file) => specifierOf(file) === module)) throw new Error(`${module} is not public`)
 
@@ -77,7 +78,7 @@ const packed = await Bun.zstdCompress(
       'thence:run': 'thence/run.ts',
       'thence:calls': 'thence/calls.ts',
       'thence:hidden': 'thence/hidden.ts',
-      ...Object.fromEntries(direct.map((name) => [`thence:${name}`, `thence/${name}.js`])),
+      ...Object.fromEntries(Object.keys(directModules).map((name) => [`thence:${name}`, `thence/${name}.js`])),
       'thence:services': 'node_modules/@effect/platform-bun/dist/BunServices.js',
       'thence:http': 'node_modules/effect/dist/http/FetchHttpClient.js',
       'thence:crypto': 'node_modules/@effect/platform-bun/dist/BunCrypto.js',
@@ -101,7 +102,7 @@ await add('src/types', '*.d.ts', 'thence')
 await add('src/program', 'types.d.ts', 'thence')
 const typescript = join(root, 'node_modules/typescript/lib')
 types['thence/effect.d.ts'] = globalTypes(globals, typescript)
-for (const name of direct) types[`thence/${name}.d.ts`] = directModules[name]!.types
+for (const [name, direct] of Object.entries(directModules)) types[`thence/${name}.d.ts`] = direct.types
 types['thence/web.d.ts'] = webTypes(globals, typescript)
 const packedTypes = await Bun.zstdCompress(JSON.stringify(types), { level: 19 })
 await Bun.write(join(root, 'src/types.gen.bin'), packedTypes)

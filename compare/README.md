@@ -9,9 +9,8 @@ bun compare/bun.ts <folder> --min-size 100
 
 | | `thence` | Bun |
 |---|---|---|
-| Lines | 42 | 54 |
 | Imports | 0 | 4 |
-| `Effect.fn` wrappers | 0 | 5 |
+| `Effect.fn` wrappers | 0 | 3 |
 | Start (`--help`) | 29 ms | 179 ms |
 | Start, bundled with bytecode | done by itself | 37 ms |
 | Finds a missing service in the type check | yes, with `thence check` | yes |

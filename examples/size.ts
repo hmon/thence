@@ -1,7 +1,11 @@
-function* sizeOf(path: string) {
-  return (yield* FileSystem.stat(path)).size
+function sizeOf(path: string) {
+  return FileSystem.stat(path).pipe(
+    Effect.map(({ size }) => size),
+  )
 }
 
 export default function* () {
-  yield* Console.log(yield* sizeOf('package.json'))
+  yield* sizeOf('package.json').pipe(
+    Effect.flatMap((size) => Console.log(size)),
+  )
 }

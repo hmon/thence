@@ -25,7 +25,7 @@ export const globalsOf = (dist: string): Globals => {
   for (const index of indexes.sort((a, b) => Number(b === 'index.js') - Number(a === 'index.js') || a.localeCompare(b))) {
     const group = index === 'index.js' ? '' : dirname(index)
     for (const [, name, path] of readFileSync(join(dist, index), 'utf8').matchAll(/^export \* as (\w+) from "\.\/(.*)\.js"/gm)) {
-      const module = !group && direct.includes(name!) ? `thence:${name}` : `effect/${join(group, path!)}`.replace(/\/index$/, '')
+      const module = direct.includes(join(group, path!)) ? `thence:${name}` : `effect/${join(group, path!)}`.replace(/\/index$/, '')
       const isTaken = globals[name!] !== undefined || (winners[name!] !== undefined && winners[name!] !== group)
       // JavaScript keeps its own names, so Effect's `Array` is `EffectArray`.
       add(host.has(name!) ? `Effect${name}` : isTaken ? `${capital(group)}${name}` : name!, module)

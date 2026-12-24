@@ -230,7 +230,7 @@ const names: string[] = []
 const tracer = Tracer.make({ span: (options) => { names.push(options.name); return new Tracer.NativeSpan(options) } })
 function* inner() { yield* Effect.void }
 function* outer() { yield* inner(); yield* inner() }
-export default Effect.withTracer(outer(), tracer).pipe(Effect.andThen(Effect.suspend(() => Console.log(names.join()))))`
+export default Effect.withTracer(outer(), tracer).pipe(Effect.flatMap(() => Console.log(names.join())))`
   expect((await run(program, { env: { THENCE_SPANS: '1' } })).out).toBe('outer,inner,inner\n')
   expect((await run(program)).out).toBe('\n')
 })
@@ -307,8 +307,8 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
     const { child } = await start(
       `import { Console, Effect } from 'effect'
        export default Console.log('waiting').pipe(
-         Effect.andThen(Effect.never),
-         Effect.ensuring(Effect.andThen(Effect.sleep('50 millis'), Console.log('finalized'))),
+         Effect.flatMap(() => Effect.never),
+         Effect.ensuring(Effect.flatMap(Effect.sleep('50 millis'), () => Console.log('finalized'))),
        )`,
     )
     const reader = child.stdout.getReader()
@@ -507,7 +507,7 @@ export default function* () {
 })
 
 test('checks the examples', async () => {
-  for (const file of ['examples/hello.ts', 'examples/size.ts', 'examples/server.ts', 'examples/dupes.ts'])
+  for (const file of ['examples/hello.ts', 'examples/size.ts', 'examples/server.ts', 'examples/dupes.ts', 'examples/fetch.ts', 'test/calls.ts'])
     expect((await command(['check', 'main.ts'], { 'main.ts': await Bun.file(join(import.meta.dir, '..', file)).text() })).out).toBe('main.ts is right\n')
 })
 
@@ -533,12 +533,14 @@ test('provides hashing and an HTTP client, unless the program does', async () =>
   const server = Bun.serve({ port: 0, fetch: () => new Response('from the server') })
   try {
     const program = `const fake = Layer.succeed(Digest.Digest, { digest: () => Effect.die('no'), digestHex: () => Effect.succeed('fake') })
-function* hash() { return (yield* (yield* Digest.Digest).digestHex(Digest.sha256, new TextEncoder().encode('abc'))).slice(0, 8) }
+function* hash() { return (yield* Digest.digestHex(Digest.sha256, new TextEncoder().encode('abc'))).slice(0, 8) }
 export default function* () {
   const response = yield* HttpClient.get('${server.url}')
-  yield* Console.log(yield* response.text, yield* hash(), yield* Effect.provide(hash(), fake))
+  const { digestHex } = yield* Digest.Digest
+  const asked: string = yield* digestHex(Digest.md5, new Uint8Array())
+  yield* Console.log(yield* response.text, yield* hash(), yield* Effect.provide(hash(), fake), asked.slice(0, 8))
 }`
-    expect(await run(program)).toMatchObject({ out: 'from the server ba7816bf fake\n', err: '', code: 0 })
+    expect(await run(program)).toMatchObject({ out: 'from the server ba7816bf fake d41d8cd9\n', err: '', code: 0 })
     expect((await command(['check', 'main.ts'], { 'main.ts': program })).out).toBe('main.ts is right\n')
   } finally {
     server.stop(true)
@@ -582,4 +584,40 @@ export default function* () {
   const { out, code } = await command(['check', 'main.ts'], { 'main.ts': program, 'save.ts': `export function* save(n: number) { yield* Effect.void; Console.log(n) }` })
   expect(code).toBe(1)
   expect([...out.matchAll(/(\w+\.ts)\((\d+),\d+\): error: this effect never runs/g)].map(([, file, line]) => `${file}:${line}`).sort()).toEqual(['main.ts:10', 'main.ts:11', 'main.ts:4', 'main.ts:8', 'main.ts:9', 'save.ts:1'])
+})
+
+test('finds functions whose effects never run', async () => {
+  const program = `function* save(n: number) { yield* Console.log(n) }
+export default function* () {
+  [1].forEach(function* (n) { yield* save(n) })
+  new Set([1]).forEach(save)
+  queueMicrotask(() => save(1))
+  ;[1].forEach((n) => void save(n))
+  ;[1].forEach((n) => [n].push(n))
+  yield* Effect.forEach([1], save)
+  yield* Effect.all([1].map(save))
+  yield* Effect.sync(() => save(1))
+}`
+  const { out } = await command(['check', 'main.ts'], { 'main.ts': program })
+  expect([...out.matchAll(/main\.ts\((\d+),\d+\): error: the effects of this function never run/g)].map(([, line]) => line)).toEqual(['3', '4', '5'])
+  expect(out).toContain('Use a for loop with yield*, or Effect.forEach')
+  expect(out.trim().split('\n').length).toBe(3)
+})
+
+test('runs the server and fetch examples', async () => {
+  const example = (name: string) => Bun.file(join(import.meta.dir, `../examples/${name}.ts`)).text()
+  const free = Bun.serve({ port: 0, fetch: () => new Response() })
+  const port = String(free.port)
+  await free.stop(true)
+  const server = await start(await example('server'), { args: ['--port', port] })
+  await printed(server.child.stdout.getReader(), port)
+  try {
+    const fetching = await run(await example('fetch'), { args: [`http://localhost:${port}`, 'page.txt'] })
+    expect(fetching).toMatchObject({ out: 'saved 15 characters in page.txt\n', err: '', code: 0 })
+    expect(await readFile(join(fetching.cwd, 'page.txt'), 'utf8')).toBe('hi from thence\n')
+    expect((await readdir(fetching.cwd)).sort()).toEqual(['main.ts', 'page.txt'])
+  } finally {
+    server.child.kill()
+    await server.child.exited
+  }
 })

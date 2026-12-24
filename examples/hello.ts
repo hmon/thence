@@ -1,3 +1,1 @@
-const greeting: string = 'hi'
-
-export default Console.log(greeting)
+export default Console.log('hi')
